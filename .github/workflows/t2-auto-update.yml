@@ -5,6 +5,12 @@ on:
     # Every Monday at 06:00 UTC
     # - cron: "0 6 * * 1"
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Evaluate Nix derivations only (skip kernel compilation)"
+        required: true
+        type: boolean
+        default: true
   pull_request:
     branches: [t2-bleeding-edge]
 
@@ -24,6 +30,7 @@ jobs:
       pull-requests: write
     outputs:
       pr_operation: ${{ steps.cpr.outputs.pull-request-operation }}
+      target_ref: ${{ (steps.cpr.outputs.pull-request-operation == 'created' || steps.cpr.outputs.pull-request-operation == 'updated') && 'auto/t2-update' || 'master' }}
 
     steps:
       - name: Sync master with NixOS/nixos-hardware
@@ -46,7 +53,7 @@ jobs:
         working-directory: apple/t2/pkgs/linux-t2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python3 update-patches.py
+        run: ./update-patches.py
 
       - name: Create or update pull request
         id: cpr
@@ -65,8 +72,11 @@ jobs:
       !cancelled() && (
         github.event_name == 'pull_request' ||
         (
-          needs.update.result == 'success' &&
-          (needs.update.outputs.pr_operation == 'created' || needs.update.outputs.pr_operation == 'updated')
+          needs.update.result == 'success' && (
+            inputs.dry_run == true ||
+            needs.update.outputs.pr_operation == 'created' ||
+            needs.update.outputs.pr_operation == 'updated'
+          )
         )
       )
     runs-on: ubuntu-latest
@@ -79,7 +89,7 @@ jobs:
       - name: Checkout target revision
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || 'auto/t2-update' }}
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || needs.update.outputs.target_ref }}
 
       - name: Install Nix
         uses: cachix/install-nix-action@v30
@@ -89,7 +99,13 @@ jobs:
 
       - name: Build linux-t2 (${{ matrix.channel }})
         run: |
-          nix build --impure --print-build-logs --expr '
+          BUILD_ARGS=(-o result-kernel)
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            echo "Dry-run enabled: evaluating derivation without building."
+            BUILD_ARGS=(--dry-run)
+          fi
+
+          nix build --impure --print-build-logs "${BUILD_ARGS[@]}" --expr '
             let
               nixpkgs = builtins.getFlake "github:NixOS/nixpkgs/nixos-unstable";
             in
@@ -102,13 +118,14 @@ jobs:
                     hardware.apple.t2.kernelChannel = "${{ matrix.channel }}";
                     fileSystems."/".device = "/dev/null";
                     boot.loader.grub.enable = false;
-                    system.stateVersion = "26.05";
+                    system.stateVersion = "26.11";
                   }
                 ];
               }).config.boot.kernelPackages.kernel
-          ' -o result-kernel
+          '
 
       # - name: Verify essential .ko modules
+      #   if: ${{ inputs.dry_run != true }}
       #   run: |
       #     MOD_DIR="$(readlink -f result-kernel)/lib/modules"
       #     for pattern in "*t2bce*" "*hid*appletb*" "*brcmfmac*"; do

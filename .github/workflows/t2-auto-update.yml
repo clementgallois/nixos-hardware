@@ -11,6 +11,11 @@ on:
         required: true
         type: boolean
         default: true
+      stable_branch:
+        description: "Override stable kernel branch for t2-patches (e.g. 6.18). Empty = keep current stable.json branch"
+        required: false
+        type: string
+        default: ""
   pull_request:
     branches: [t2-bleeding-edge]
 
@@ -53,8 +58,11 @@ jobs:
       - name: Run update-patches.py
         working-directory: apple/t2/pkgs/linux-t2
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./update-patches.py
+          STABLE_BRANCH_OVERRIDE: ${{ inputs.stable_branch }}
+        run: |
+          STABLE_BRANCH="${STABLE_BRANCH_OVERRIDE:-$(jq -r '.kernel.version | split(".") | .[0:2] | join(".")' stable.json)}"
+          ./update-patches.py --branch "$STABLE_BRANCH" stable.json
+          ./update-patches.py latest.json
 
       - name: Create or update pull request
         id: cpr
@@ -116,7 +124,7 @@ jobs:
                   ./apple/t2
                   {
                     # Verify the exact option name in apple/t2/default.nix
-                    hardware.apple.t2.kernelChannel = "${{ matrix.channel }}";
+                    hardware.apple-t2.kernelChannel = "${{ matrix.channel }}";
                     fileSystems."/".device = "/dev/null";
                     boot.loader.grub.enable = false;
                     system.stateVersion = "26.11";

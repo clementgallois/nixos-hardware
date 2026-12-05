@@ -69,7 +69,7 @@ jobs:
         uses: peter-evans/create-pull-request@v7
         with:
           branch: auto/t2-update
-          base: t2-bleeding-edge
+          base: t2-bleeding
           add-paths: apple/t2/pkgs/linux-t2/
           commit-message: "apple/t2: update linux-t2 patches"
           title: "apple/t2: update linux-t2 patches"

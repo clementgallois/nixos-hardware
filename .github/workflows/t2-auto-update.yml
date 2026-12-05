@@ -1,0 +1,130 @@
+name: T2 Kernel Auto-Update
+
+on:
+  schedule:
+    # Tous les lundis à 06h00 UTC
+    #- cron: "0 6 * * 1"
+  workflow_dispatch:
+  pull_request:
+    branches: [t2-bleeding-edge]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  update:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      has_changes: ${{ steps.commit.outputs.has_changes }}
+
+    steps:
+      - name: Sync master avec NixOS/nixos-hardware
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh repo sync "${{ github.repository }}" -b master
+
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Installer Nix
+        uses: cachix/install-nix-action@v30
+        #with:
+        #  extra_nix_config: |
+        #    experimental-features = nix-command flakes
+
+      - name: Lancer update-patches.py
+        working-directory: apple/t2/pkgs/linux-t2
+        run: python3 update-patches.py
+
+      - name: Commit et ouverture/mise à jour de la PR
+        id: commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if git diff --quiet; then
+            echo "Aucun changement détecté."
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git add apple/t2/pkgs/linux-t2/
+          git commit -m "apple/t2: update linux-t2 patches"
+          git push --force origin auto/t2-update
+
+          # Crée la PR si elle n'existe pas encore
+          if ! gh pr view auto/t2-update >/dev/null 2>&1; then
+            gh pr create \
+              --base t2-bleeding-edge \
+              --head auto/t2-update \
+              --title "apple/t2: update linux-t2 patches" \
+              --body "Mise à jour automatique via \`update-patches.py\`."
+          fi
+
+          echo "has_changes=true" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: [update]
+    # Tourne soit sur une PR (si tu pousses un fix manuel), soit après un update avec changements
+    if: >-
+      always() && (
+        github.event_name == 'pull_request' ||
+        (needs.update.result == 'success' && needs.update.outputs.has_changes == 'true')
+      )
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: [stable, latest]
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || 'auto/t2-update' }}
+
+      - name: Installer Nix
+        uses: cachix/install-nix-action@v30
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Compiler linux-t2 (${{ matrix.channel }})
+        run: |
+          nix build --impure --print-build-logs --expr '
+            let
+              pkgs = import (builtins.getFlake "github:NixOS/nixpkgs/nixos-unstable") {
+                system = "x86_64-linux";
+              };
+            in
+              (pkgs.lib.nixosSystem {
+                system = "x86_64-linux";
+                modules = [
+                  ./apple/t2
+                  {
+                    # Vérifie le nom exact de l option dans apple/t2/default.nix
+                    hardware.apple.t2.kernelChannel = "${{ matrix.channel }}";
+                    fileSystems."/".device = "/dev/null";
+                    boot.loader.grub.enable = false;
+                    system.stateVersion = "26.11";
+                  }
+                ];
+              }).config.boot.kernelPackages.kernel
+          ' -o result-kernel
+
+      - name: Vérifier les modules .ko essentiels
+        run: |
+          MOD_DIR="$(readlink -f result-kernel)/lib/modules"
+          for pattern in "*t2bce*" "*hid*appletb*" "*brcmfmac*"; do
+            find "$MOD_DIR" -name "${pattern}.ko*" | grep -q . || {
+              echo "ERREUR: module manquant ($pattern)"
+              exit 1
+            }
+          done
+
+          if [ "${{ matrix.channel }}" = "stable" ]; then
+            find "$MOD_DIR" -name "*applesmc*.ko*" | grep -q . || { echo "ERREUR: applesmc manquant"; exit 1; }
+          else
+            find "$MOD_DIR" -name "*macsmc*.ko*" | grep -q . || { echo "ERREUR: macsmc manquant"; exit 1; }
+          fi

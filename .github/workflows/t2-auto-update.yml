@@ -114,6 +114,26 @@ jobs:
               if [ "$OLD_SHA" != "$NEW_SHA" ]; then
                 echo "- **Patches diff:** [\`${OLD_SHA:0:7}...${NEW_SHA:0:7}\`](https://github.com/${REPO}/compare/${OLD_SHA}...${NEW_SHA})"
 
+                OLD_PATCHES="$(mktemp)"
+                NEW_PATCHES="$(mktemp)"
+                jq -r '.patches[].name' <<< "$OLD_JSON" | LC_ALL=C sort > "$OLD_PATCHES"
+                jq -r '.patches[].name' "$FILE" | LC_ALL=C sort > "$NEW_PATCHES"
+
+                REMOVED_PATCHES="$(LC_ALL=C comm -23 "$OLD_PATCHES" "$NEW_PATCHES")"
+                ADDED_PATCHES="$(LC_ALL=C comm -13 "$OLD_PATCHES" "$NEW_PATCHES")"
+                rm -f "$OLD_PATCHES" "$NEW_PATCHES"
+
+                if [ -n "$ADDED_PATCHES" ] || [ -n "$REMOVED_PATCHES" ]; then
+                  echo ""
+                  echo "**Patch files changed (review \`generic.nix\` / \`default.nix\`):**"
+                  echo '```diff'
+                  while IFS= read -r p; do [ -n "$p" ] && echo "- $p"; done <<< "$REMOVED_PATCHES"
+                  while IFS= read -r p; do [ -n "$p" ] && echo "+ $p"; done <<< "$ADDED_PATCHES"
+                  echo '```'
+                else
+                  echo "- **Patch files:** None added or removed"
+                fi
+
                 OLD_CFG="$(mktemp)"
                 NEW_CFG="$(mktemp)"
                 if curl -fsSL "${OLD_TRIMMED}/extra_config" -o "$OLD_CFG" && curl -fsSL "${NEW_TRIMMED}/extra_config" -o "$NEW_CFG"; then
